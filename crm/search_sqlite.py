@@ -178,6 +178,13 @@ class CRMSearch(SQLiteSearch):
 def get_parent_doctypes() -> list[str]:
 	"""DocTypes whose comments, notes and emails the index holds: Lead, Deal and every DocType the
 	site's CRM sidebar names (shipped rows and the site's layer, hidden rows too)."""
+	if frappe.flags.in_migrate:
+		# Migrate saves documents before DocType schemas sync, and the sidebar's own table may not
+		# have its columns yet. Those saves only queue or drop document ids, which never reads the
+		# parent DocTypes; the background job that does reads them after migrate, and
+		# `after_migrate` refreshes the set. So don't read the sidebar, and cache nothing
+		# (PR-Foundry/framework#402).
+		return frappe.cache.get_value(PARENT_DOCTYPES_CACHE_KEY) or sorted(BUILT_IN_PARENTS)
 	return frappe.cache.get_value(PARENT_DOCTYPES_CACHE_KEY, generator=find_parent_doctypes)
 
 

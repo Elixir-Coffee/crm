@@ -5,7 +5,14 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from crm.fcrm import sidebar
-from crm.search_sqlite import CRMSearch, clear_parent_doctypes_cache, find_parent_doctypes
+from crm.search_sqlite import (
+	PARENT_DOCTYPES_CACHE_KEY,
+	CRMSearch,
+	clear_parent_doctypes_cache,
+	find_parent_doctypes,
+	get_parent_doctypes,
+	on_doctype_change,
+)
 from crm.tests import load_crm_user_test_records
 from crm.tests.test_sidebar import new_doctype_row, new_section
 
@@ -277,3 +284,37 @@ def add_email(doctype, name, content, communication_type="Communication", commun
 		}
 	)
 	return doc.insert(ignore_permissions=True).name
+
+
+class TestParentDocTypesDuringMigrate(IntegrationTestCase):
+	"""PR-Foundry/framework#402: `bench migrate` saves Comments and renames DocTypes before DocType
+	schemas sync. Constructing CRMSearch then read the sidebar, queried a Custom Sidebar column that
+	did not exist yet, and aborted the migrate."""
+
+	def setUp(self):
+		clear_parent_doctypes_cache()
+		self.addCleanup(clear_parent_doctypes_cache)
+		self.addCleanup(setattr, frappe.flags, "in_migrate", frappe.flags.in_migrate)
+		self.unreadable = frappe.db.OperationalError(1054, "Unknown column 'sidebar' in 'WHERE'")
+
+	def test_constructing_the_search_during_migrate_leaves_the_sidebar_unread(self):
+		frappe.flags.in_migrate = True
+
+		with patch("crm.search_sqlite.get_site_doctypes", side_effect=self.unreadable):
+			search = CRMSearchForTest()
+
+		self.assertTrue(set(search.parent_doctypes) >= {"CRM Lead", "CRM Deal"})
+
+	def test_a_doctype_rename_during_migrate_leaves_the_sidebar_unread(self):
+		frappe.flags.in_migrate = True
+		doctype = frappe.get_doc({"doctype": "DocType", "name": "fw402 Renamed"})
+
+		with patch("crm.search_sqlite.get_site_doctypes", side_effect=self.unreadable):
+			on_doctype_change(doctype, "after_rename", old_name="fw402 Old")
+
+	def test_migrate_caches_nothing_so_the_next_read_is_fresh(self):
+		frappe.flags.in_migrate = True
+		get_parent_doctypes()
+		frappe.flags.in_migrate = False
+
+		self.assertIsNone(frappe.cache.get_value(PARENT_DOCTYPES_CACHE_KEY))
