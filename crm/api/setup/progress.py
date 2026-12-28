@@ -8,22 +8,12 @@ from frappe.utils import cint
 from frappe.utils.telemetry import capture
 
 from crm.api.me import CRM_ALLOWED_ROLES
+from crm.api.setup.setup_draft import clear_draft
+from crm.api.setup.steps import BRANCHES, OPTIONAL_STEPS, TELEMETRY_STEPS, Step
 
 SetupMode = Literal["flow", "guided"]
-Step = Literal["website", "channels", "email", "form", "import", "team", "owners", "pipeline"]
 # off: a lead channel the Channels step did not pick, so it is not a to-do
 StepStatus = Literal["done", "skipped", "off"]
-
-# the step names guided Setup's events use, so both funnels line up
-TELEMETRY_STEPS = {
-	"website": "set_brand",
-	"email": "connect_email",
-	"form": "bring_leads",
-	"import": "bring_leads",
-	"team": "invite_team",
-	"owners": "lead_owners",
-	"pipeline": "deal_stages",
-}
 
 
 class SetupProgress:
@@ -46,23 +36,36 @@ class SetupProgress:
 		return {
 			"setup_completed": self.completed,
 			"setup_mode": self.mode,
-			"setup_flow_session": self.flow_session,
+			"setup_flow_session": self.own_flow_session,
 			"setup_steps": self.steps,
 			"setup_left": self.left,
 		}
 
 	@property
+	def own_flow_session(self) -> str | None:
+		"""The stored Flow session when the user owns it. Another admin cannot read that chat, so
+		their own starts on their first message, and start() stores it for the site."""
+		if (
+			self.flow_session
+			and frappe.db.get_value("Flow Session", self.flow_session, "owner") == frappe.session.user
+		):
+			return self.flow_session
+		return None
+
+	@property
 	def left(self) -> list[str]:
-		"""The steps still to do: those with no status while setup is pending, and the email, web form
-		and team steps the user put off until their records exist. A lead channel counts once Channels
-		is answered. A skipped import or website is an answer, not a to-do. Ready's next steps
-		(OPTIONAL_STEPS) are never left."""
+		"""The steps still to do: those with no status while setup is pending or on the Flow path (setup
+		skipped from the welcome ends with every step unanswered), and the email, web form and team
+		steps the user put off until their records exist. A lead channel counts once Channels
+		is answered. A skipped import or website is an answer, not a to-do. Sample data and Ready's
+		next steps (OPTIONAL_STEPS) are never left."""
 		left = []
+		keeps_unanswered = not self.completed or self.mode == "flow"
 		for step in get_args(Step):
 			if step in OPTIONAL_STEPS:
 				continue
 			status = self.steps.get(step)
-			if status is None and not self.completed and (step not in BRANCHES or "channels" in self.steps):
+			if status is None and keeps_unanswered and (step not in BRANCHES or "channels" in self.steps):
 				left.append(step)
 			elif status == "skipped" and step in DONE_ELSEWHERE and not DONE_ELSEWHERE[step]():
 				left.append(step)
@@ -104,13 +107,14 @@ class SetupProgress:
 			event = "setup_step_completed" if status == "done" else "setup_step_skipped"
 			self.capture(event, step=TELEMETRY_STEPS[step])
 
-	def complete(self) -> None:
+	def complete(self, skipped: bool = False) -> None:
 		"""Setup ends once; "Open your CRM" after the steps left were done ends nothing new."""
 		if self.completed:
 			return
+		clear_draft()
 		self.completed = True
 		frappe.db.set_single_value("FCRM Settings", "setup_completed", 1)
-		self.capture("setup_finished")
+		self.capture("setup_skipped" if skipped else "setup_finished")
 
 	def capture(self, event: str, **properties) -> None:
 		if self.mode == "flow":
@@ -134,7 +138,9 @@ def has_web_form() -> bool:
 
 
 def has_team() -> bool:
-	"""Someone is invited, or a second enabled user has a CRM role."""
+	"""Someone is invited, or a second enabled user has a CRM role. Sample data's users are no team."""
+	from crm.demo.users import demo_user_ids
+
 	if frappe.db.exists("CRM Invitation", {"status": "Pending"}):
 		return True
 	user = frappe.qb.DocType("User")
@@ -147,7 +153,7 @@ def has_team() -> bool:
 		.distinct()
 		.where(has_role.role.isin(CRM_ALLOWED_ROLES))
 		.where(user.enabled == 1)
-		.where(user.name.notin(["Administrator", "Guest"]))
+		.where(user.name.notin(["Administrator", "Guest", *demo_user_ids().values()]))
 		.limit(2)
 		.run(pluck=True)
 	)
@@ -156,6 +162,3 @@ def has_team() -> bool:
 
 # a put-off step that is done another way (in Settings, say) is no longer left
 DONE_ELSEWHERE = {"email": has_inbox, "form": has_web_form, "team": has_team}
-BRANCHES = ("email", "form", "import")
-# offered from Ready as a next step (an `extra` piece in steps.js), not a setup to-do
-OPTIONAL_STEPS = ("pipeline",)

@@ -1,30 +1,49 @@
 <template>
   <div class="pt-4">
-    <div class="-mx-2 flex flex-wrap gap-x-1 gap-y-0.5">
-      <Checkbox
+    <!-- the first chip's box lines up with the content's edge. The later chips have no box:
+         their own padding spaces them and the last one's reaches into the outline's padding,
+         so all five fit one row. -->
+    <div class="-me-2 flex flex-wrap items-center gap-1">
+      <Button
         v-for="branch in BRANCHES"
         :key="branch.key"
-        v-model="picked[branch.key]"
-        class="fill-part"
-        padded
-        size="md"
+        :variant="picked[branch.key] ? 'subtle' : 'outline'"
+        :class="picked[branch.key] && 'border border-transparent'"
+        :aria-pressed="picked[branch.key]"
         :label="branch.label()"
-        @update:model-value="fromSite = false"
-      />
-      <Tooltip
-        v-for="channel in LATER"
-        :key="channel.key"
-        :text="__('Set this up in Settings once setup is done')"
+        @click="toggle(branch.key)"
       >
-        <!-- a disabled control takes no hover: the wrapper shows the tooltip -->
-        <div>
-          <Checkbox padded size="md" disabled :model-value="false">
-            <template #label>
-              {{ __('{0} · later', [channel.label()]) }}
-            </template>
-          </Checkbox>
-        </div>
-      </Tooltip>
+        <template #prefix>
+          <img
+            v-if="branch.key === 'form' && favicon"
+            :src="favicon"
+            alt=""
+            class="size-4 rounded-sm object-contain"
+            @error="faviconFailed = true"
+          />
+          <component :is="ICONS[branch.key]" v-else class="size-4" />
+        </template>
+      </Button>
+      <div class="flex items-center">
+        <Tooltip
+          v-for="channel in LATER"
+          :key="channel.key"
+          :text="__('Set this up in Settings once setup is done')"
+        >
+          <!-- a disabled control takes no hover: the wrapper shows the tooltip -->
+          <div>
+            <Button
+              variant="ghost"
+              disabled
+              :label="__('{0} · later', [channel.label()])"
+            >
+              <template #prefix>
+                <component :is="channel.icon" class="size-4" />
+              </template>
+            </Button>
+          </div>
+        </Tooltip>
+      </div>
     </div>
     <p v-if="showElsewhere" class="mt-3 text-p-base text-ink-gray-5">
       {{
@@ -33,45 +52,52 @@
         )
       }}
     </p>
-    <div class="mt-5 flex flex-wrap items-center gap-2">
-      <Button
-        variant="solid"
-        :label="count ? __('Continue') : __('None of these yet')"
-        :loading="state.busy"
-        @click="save"
-      />
-      <Button
-        v-if="state.open?.change"
-        variant="ghost"
-        :label="__('Keep it as it was')"
-        @click="setup.cancelChange()"
-      />
+    <PieceActions
+      class="mt-5"
+      :primary="{
+        label: count ? __('Continue') : __('None of these yet'),
+        loading: state.busy,
+        onClick: save,
+      }"
+    >
       <Button
         v-if="!showElsewhere"
         variant="ghost"
         :label="__('Somewhere else')"
         @click="showElsewhere = true"
       />
-      <span class="ms-auto text-base text-ink-gray-5">{{ hint }}</span>
-    </div>
+      <template #hint>{{ hint }}</template>
+    </PieceActions>
   </div>
 </template>
 
 <script setup>
+import PieceActions from './PieceActions.vue'
 import { BRANCHES } from '../steps'
+import { getChannelsResult } from '../steps/channels'
+import { useStep } from '../useStep'
 import { isTickedFromSite } from '../website'
-import { Button, Checkbox, Tooltip } from 'frappe-ui'
-import { computed, inject, reactive, ref, watch } from 'vue'
+import EmailIcon from '@/components/Icons/EmailIcon.vue'
+import FileSpreadsheetIcon from '@/components/Icons/FileSpreadsheetIcon.vue'
+import PhoneIcon from '@/components/Icons/PhoneIcon.vue'
+import WhatsAppIcon from '@/components/Icons/WhatsAppIcon.vue'
+import { Button, Tooltip } from 'frappe-ui'
+import { computed, h, reactive, ref, watch } from 'vue'
+
+const ICONS = {
+  email: EmailIcon,
+  form: () => h('span', { class: 'lucide-globe' }),
+  import: FileSpreadsheetIcon,
+}
 
 // shown so people know they are coming; follow-up tickets build them
 const LATER = [
-  { key: 'whatsapp', label: () => __('WhatsApp') },
-  { key: 'calls', label: () => __('Calls') },
+  { key: 'whatsapp', label: () => __('WhatsApp'), icon: WhatsAppIcon },
+  { key: 'calls', label: () => __('Calls'), icon: PhoneIcon },
 ]
 
-const setup = inject('flowSetup')
-const { state, setupPreview } = setup
-const list = new Intl.ListFormat(undefined, { type: 'conjunction' })
+const step = useStep({ fill: takeFill })
+const { setup, state, preview: setupPreview } = step
 
 /* Ticked from the website piece's draft, what is already set up, or what Flow filled in. */
 const picked = reactive(
@@ -87,6 +113,21 @@ const fromSite = ref(
   !state.open.change && isTickedFromSite(setup, setupPreview.channels),
 )
 const showElsewhere = ref(false)
+
+// the website piece's favicon, or a globe when there is none or it fails to load
+const faviconFailed = ref(false)
+const favicon = computed(
+  () => !faviconFailed.value && setupPreview.brand.favicon,
+)
+watch(
+  () => setupPreview.brand.favicon,
+  () => (faviconFailed.value = false),
+)
+
+function toggle(key) {
+  picked[key] = !picked[key]
+  fromSite.value = false
+}
 
 const count = computed(() => BRANCHES.filter((b) => picked[b.key]).length)
 const hint = computed(() => {
@@ -105,36 +146,30 @@ watch(
   { immediate: true },
 )
 
-watch(
-  () => state.open?.prefill?.channels,
-  (channels) => {
-    if (!channels) return
-    for (const branch of BRANCHES)
-      picked[branch.key] = channels.includes(branch.key)
-    fromSite.value = false
-  },
-  { immediate: true },
-)
+function takeFill({ channels }) {
+  if (!channels) return
+  for (const branch of BRANCHES)
+    picked[branch.key] = channels.includes(branch.key)
+  fromSite.value = false
+}
 
-/* Branches not picked are off (not a to-do) unless already set up; picked ones open next, and
-   one that was off stays a to-do (put off) until it is answered. */
+/* Branches not picked are off (not a to-do): one set up before keeps its records but leaves the
+   list. Picked ones with no answer yet open next (on a Change, only the ones added); one that
+   was off stays a to-do (put off) until it is answered. */
 function save() {
-  const queue = setupPreview.channels
+  const queue = setupPreview.channels.filter((key) =>
+    [undefined, 'off'].includes(state.steps[key]),
+  )
   const steps = Object.fromEntries(
     BRANCHES.flatMap((branch) => {
       const status = state.steps[branch.key]
       if (picked[branch.key])
         return status === 'off' ? [[branch.key, 'skipped']] : []
-      return ['done', 'off'].includes(status) ? [] : [[branch.key, 'off']]
+      return status === 'off' ? [] : [[branch.key, 'off']]
     }),
   )
-  const labels = BRANCHES.filter((branch) => picked[branch.key]).map((branch) =>
-    branch.label(),
-  )
-  setup.finishPiece('channels', {
-    line: labels.length
-      ? __('Leads come from {0}', [list.format(labels)])
-      : __('No lead channels for now'),
+  step.finish({
+    line: getChannelsResult({ ...state.steps, ...steps }),
     steps,
     queue,
   })

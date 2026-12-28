@@ -71,7 +71,17 @@ const fails = (kind) => [
 ]
 
 let scope
+// the sample data question is answered, so Website opens first; the step-by-step path, so Channels follows
 function start(data = { setup_mode: 'flow', setup_steps: {} }) {
+  if (!('sample_data' in data.setup_steps))
+    data = {
+      ...data,
+      setup_steps: {
+        sample_data: 'skipped',
+        describe: 'skipped',
+        ...data.setup_steps,
+      },
+    }
   stored = { ...data.setup_steps }
   status.data = data
   scope = effectScope()

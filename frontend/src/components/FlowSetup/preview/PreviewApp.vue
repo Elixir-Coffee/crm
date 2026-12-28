@@ -4,7 +4,8 @@
     <PreviewSidebar
       :brand
       :collapsed
-      :active="SIDEBAR_KEYS[page] || 'Leads'"
+      :width="sidebarWidth"
+      :active="active"
       :glow="glow.brand || hot === 'brand'"
     />
     <!-- "Open your CRM" lands on Home, drawn from the real page, so the app takes over without a cut -->
@@ -16,12 +17,7 @@
           :stages
           :hot="hot === 'stages'"
         />
-        <PreviewDeal
-          v-else-if="page === 'deal'"
-          :stages
-          :title="brand.name || __('Untitled')"
-          :hot="hot === 'stages'"
-        />
+        <PreviewRecord v-else-if="page === 'record'" v-bind="record" />
         <PreviewLeads
           v-else
           :rows
@@ -38,17 +34,19 @@
 </template>
 
 <script setup>
-import PreviewDeal from './PreviewDeal.vue'
 import PreviewDeals from './PreviewDeals.vue'
 import PreviewLeads from './PreviewLeads.vue'
+import PreviewRecord from './PreviewRecord.vue'
 import PreviewSidebar from './PreviewSidebar.vue'
-import { SWAP } from './previewCamera'
+import { SIDEBAR, SWAP } from './previewCamera'
+import { RECORDS } from './previewRecord'
 import SetupPreviewHome from '@/components/Setup/SetupPreviewHome.vue'
+import { computed } from 'vue'
 
-// the page in the window → the sidebar link it lights (route names)
-const SIDEBAR_KEYS = { home: 'Home', deals: 'Deals', deal: 'Deals' }
+// the page in the window → the sidebar link it lights (route names); a record lights its list
+const SIDEBAR_KEYS = { home: 'Home', deals: 'Deals' }
 
-defineProps({
+const props = defineProps({
   brand: { type: Object, required: true },
   rows: { type: Array, required: true },
   team: { type: Array, default: null },
@@ -58,13 +56,23 @@ defineProps({
   applied: { type: Boolean, default: false },
   /** The part Flow just changed glows: brand, rows, owners or team. */
   hot: { type: String, default: '' },
-  /** The page in the window: leads, deals (the board), deal, or home once the CRM opens. */
+  /** The page in the window: leads, deals (the board), record, or home once the CRM opens. */
   page: { type: String, default: 'leads' },
+  /** The record page's scene (previewRecord.js getRecordScene), for page `record`. */
+  record: { type: Object, default: null },
   /** The deal stages the deals pages show: [{ key, label, color, deals, closed }]. */
   stages: { type: Array, default: () => [] },
   /** The welcome story's team avatars (PreviewLeads `crew`). */
   crew: { type: Array, default: null },
   /** What just changed in the welcome story: { brand, team } glow a moment. */
   glow: { type: Object, default: () => ({}) },
+  /** The open sidebar's width in px (the welcome's is narrower on smaller screens). */
+  sidebarWidth: { type: Number, default: SIDEBAR },
 })
+
+const active = computed(() =>
+  props.page === 'record'
+    ? RECORDS[props.record.record].route
+    : SIDEBAR_KEYS[props.page] || 'Leads',
+)
 </script>

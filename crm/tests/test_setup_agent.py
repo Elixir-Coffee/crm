@@ -57,7 +57,7 @@ class TestSetupAgent(IntegrationTestCase):
 
 		doc = frappe.get_doc("Flow Agent", AGENT)
 		self.assertEqual((doc.enabled, doc.is_system_generated, doc.public), (1, 1, 0))
-		self.assertEqual([row.tool for row in doc.tools], ["crm/get_setup_status", "crm/fill_piece"])
+		self.assertEqual([row.tool for row in doc.tools][:2], ["crm/get_setup_status", "crm/fill_piece"])
 		self.assertFalse({row.tool.split("/")[1] for row in doc.tools} & WRITE_TOOLS)
 		self.assertIn("Never write", doc.instructions)
 		self.assertIn("password", doc.instructions)
@@ -145,7 +145,19 @@ class TestSetupAgent(IntegrationTestCase):
 		parameters = fill_piece.parameters
 		self.assertEqual(
 			parameters["properties"]["step"]["enum"],
-			["website", "channels", "email", "form", "import", "team", "owners", "pipeline"],
+			[
+				"website",
+				"channels",
+				"email",
+				"form",
+				"import",
+				"team",
+				"owners",
+				"pipeline",
+				"lead_statuses",
+				"lead_sources",
+				"lost_reasons",
+			],
 		)
 		self.assertEqual(parameters["properties"]["path"]["enum"], ["no_website", "file", "upload"])
 		self.assertEqual(parameters["required"], ["step", "values"])

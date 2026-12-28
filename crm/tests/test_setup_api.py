@@ -3,7 +3,7 @@ from unittest.mock import patch
 import frappe
 from frappe.core.doctype.data_import.data_import import start_import
 from frappe.tests import IntegrationTestCase
-from frappe.utils import add_days, now_datetime
+from frappe.utils import now_datetime
 
 from crm.api import settings, setup
 from crm.api.setup import brand, channels, entry, owners, status, website
@@ -16,6 +16,7 @@ from crm.tests.test_record_api import AgentApiRules
 
 SALES_USER = "setup.sales@example.com"
 LATE_ADMIN = "setup.admin@example.com"
+FIRST_ADMIN = "setup.first-admin@example.com"
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
 SELLER = "setup.seller@example.com"
 OTHER_SELLER = "setup.other@example.com"
@@ -38,7 +39,9 @@ def make_flow_session():
 
 class TestSetupStatusApiRules(AgentApiRules, IntegrationTestCase):
 	api_module = status
-	methods = frozenset({"get_setup_status", "start_setup", "reopen_welcome", "set_step", "complete_setup"})
+	methods = frozenset(
+		{"get_setup_status", "start_setup", "reopen_welcome", "set_step", "complete_setup", "add_sample_data"}
+	)
 	reads = frozenset({"get_setup_status"})
 
 
@@ -55,6 +58,7 @@ class TestSetupPaths(IntegrationTestCase):
 			"reopen_welcome",
 			"set_step",
 			"complete_setup",
+			"add_sample_data",
 			"read_website",
 			"save_brand",
 		):
@@ -69,16 +73,82 @@ class TestSetupPaths(IntegrationTestCase):
 		self.assertTrue(frappe.db.get_single_value("FCRM Settings", "setup_started_on"))
 
 
+class TestSampleData(IntegrationTestCase):
+	"""The Flow setup's sample data question: the answer and the data's state live on the server."""
+
+	def test_add_queues_sample_data_and_says_creating(self):
+		with (
+			patch.object(status, "get_demo_data_state", return_value="none"),
+			patch.object(status, "add_demo_data") as add,
+		):
+			self.assertEqual(setup.add_sample_data(), {"sample_data": "creating"})
+		add.assert_called_once()
+
+	def test_add_does_nothing_while_sample_data_is_in_or_coming(self):
+		for state in ("ready", "creating"):
+			with (
+				patch.object(status, "get_demo_data_state", return_value=state),
+				patch.object(status, "add_demo_data") as add,
+			):
+				self.assertEqual(setup.add_sample_data(), {"sample_data": state})
+			add.assert_not_called()
+
+	def test_add_needs_a_system_manager(self):
+		make_user(SALES_USER, "Sales User")
+		frappe.set_user(SALES_USER)
+		try:
+			self.assertRaises(frappe.PermissionError, setup.add_sample_data)
+		finally:
+			frappe.set_user("Administrator")
+
+	def test_status_has_the_sample_data_state_and_counts(self):
+		with patch("crm.api.setup.overview.get_demo_data_state", return_value="failed"):
+			state = setup.get_setup_status()
+		self.assertEqual(state["sample_data"], "failed")
+		self.assertEqual(set(state["sample_records"]), {"leads", "deals"})
+
+	def test_the_answer_is_a_step_that_is_never_left(self):
+		state = setup.set_step("sample_data", "done")
+		self.assertEqual(SetupProgress().steps["sample_data"], "done")
+		self.assertNotIn("sample_data", state["setup_left"])
+
+	def test_the_describe_card_is_a_step_that_is_never_left(self):
+		self.assertNotIn("describe", SetupProgress().left)
+		state = setup.set_step("describe", "skipped")
+		self.assertEqual(SetupProgress().steps["describe"], "skipped")
+		self.assertNotIn("describe", state["setup_left"])
+
+	def test_sample_users_are_not_the_team(self):
+		from crm.api.setup import overview, progress
+
+		frappe.db.delete("CRM Invitation", {"status": "Pending"})
+		User = frappe.qb.DocType("User")
+		frappe.qb.update(User).set(User.enabled, 0).where(User.name.notin(["Administrator", "Guest"])).run()
+		make_user(SELLER, "Sales User")
+		make_user(OTHER_SELLER, "Sales User")
+		sellers = frappe.get_all("User", filters={"email": ["in", [SELLER, OTHER_SELLER]]}, pluck="name")
+		frappe.db.set_value("User", {"name": ["in", sellers]}, "enabled", 1)
+		self.assertTrue(progress.has_team())
+
+		sample_user = frappe.db.get_value("User", {"email": SELLER})
+		with (
+			patch("crm.demo.users.demo_user_ids", return_value={SELLER: sample_user}),
+			patch.object(overview, "demo_user_ids", return_value={SELLER: sample_user}),
+		):
+			self.assertNotIn(sample_user, [user.name for user in overview.get_users()])
+			self.assertFalse(progress.has_team())
+
+
 class TestFlowSetupGate(IntegrationTestCase):
 	def setUp(self):
 		set_settings(setup_completed=0, setup_started_on=now_datetime())
-		self.first_admin = entry.get_first_system_manager()
+		self.first_admin = make_user(FIRST_ADMIN, "System Manager")
 		self.enterContext(patch.object(entry, "is_flow_available", return_value=True))
 
 	def tearDown(self):
 		frappe.set_user("Administrator")
 
-	def test_first_system_manager_on_a_new_site_is_eligible(self):
+	def test_system_manager_on_a_new_site_is_eligible(self):
 		frappe.set_user(self.first_admin)
 		self.assertTrue(entry.is_flow_setup_eligible())
 
@@ -91,23 +161,43 @@ class TestFlowSetupGate(IntegrationTestCase):
 		self.assertFalse(entry.is_flow_setup_eligible())
 
 	def test_finished_setup_is_not_offered_again(self):
-		# with no steps left: steps left reopen the setup chat (test_setup_left)
-		set_settings(setup_completed=1, setup_steps=None)
+		# off the Flow path no step is left; steps left reopen the setup chat (test_setup_left)
+		set_settings(setup_completed=1, setup_mode=None, setup_steps=None)
 		frappe.set_user(self.first_admin)
 		self.assertFalse(entry.is_flow_setup_eligible())
 
-	def test_later_system_managers_and_administrator_get_guided_setup(self):
+	def test_a_later_system_manager_gets_the_chat_too(self):
 		frappe.set_user(make_user(LATE_ADMIN, "System Manager"))
-		self.assertFalse(entry.is_flow_setup_eligible())
-		frappe.set_user("Administrator")
-		self.assertFalse(entry.is_flow_setup_eligible())
+		self.assertTrue(entry.is_flow_setup_eligible())
 
-	def test_first_system_manager_is_the_oldest_enabled_one(self):
-		make_user(LATE_ADMIN, "System Manager")
-		frappe.db.set_value("User", LATE_ADMIN, "creation", add_days(now_datetime(), -100000))
-		self.assertEqual(entry.get_first_system_manager(), LATE_ADMIN)
-		frappe.db.set_value("User", LATE_ADMIN, "enabled", 0)
-		self.assertNotEqual(entry.get_first_system_manager(), LATE_ADMIN)
+	def test_administrator_gets_the_chat_too(self):
+		frappe.set_user("Administrator")
+		self.assertTrue(entry.is_flow_setup_eligible())
+
+	def test_other_roles_get_guided_setup(self):
+		for user in (make_user(SALES_USER, "Sales User"), make_user(SALES_MANAGER, "Sales Manager")):
+			frappe.set_user(user)
+			self.assertFalse(entry.is_flow_setup_eligible(), user)
+
+	def test_a_later_system_manager_continues_the_run_in_a_chat_of_their_own(self):
+		frappe.set_user(self.first_admin)
+		first_session = make_flow_session()
+		setup.start_setup("flow", first_session)
+		setup.set_step("website", "done")
+		self.assertEqual(setup.get_setup_status()["setup_flow_session"], first_session)
+
+		frappe.set_user(make_user(LATE_ADMIN, "System Manager"))
+		state = setup.get_setup_status()
+		# the first admin's chat cannot be read here, but the steps are the site's
+		self.assertEqual((state["setup_mode"], state["setup_flow_session"]), ("flow", None))
+		self.assertEqual(state["setup_steps"]["website"], "done")
+		late_session = make_flow_session()
+		self.assertEqual(setup.start_setup("flow", late_session)["setup_flow_session"], late_session)
+		with self.assertRaises(frappe.PermissionError):
+			setup.start_setup("flow", first_session)
+
+		frappe.set_user(self.first_admin)
+		self.assertIsNone(setup.get_setup_status()["setup_flow_session"])
 
 	def test_boot_carries_the_flag(self):
 		from crm.www.crm import get_boot
@@ -167,7 +257,7 @@ class TestFallBackToGuidedSetup(IntegrationTestCase):
 		self.assertTrue(entry.should_queue_demo_data())
 
 	def test_flow_path_stays_while_the_agent_can_answer(self):
-		# a later admin is not eligible, but must not end the first admin's Flow setup
+		# an admin whose page opens while the agent can answer leaves the Flow setup as it is
 		frappe.set_user(make_user(LATE_ADMIN, "System Manager"))
 		with patch.object(entry, "is_setup_agent_ready", return_value=True):
 			entry.fall_back_to_guided_setup()
@@ -303,11 +393,49 @@ class TestSetupProgress(IntegrationTestCase):
 		self.assertRaises(frappe.ValidationError, setup.start_setup, "guided")
 		self.capture.assert_called_once_with("setup_finished", "crm", properties={"setup_mode": "flow"})
 
+	def test_skip_after_setup_ended_changes_nothing(self):
+		set_settings(setup_mode="flow")
+		setup.complete_setup()
+		with patch("crm.api.setup.status.is_flow_setup_eligible", return_value=True):
+			state = setup.complete_setup(skip=True)
+		self.assertTrue(state["setup_completed"])
+		self.capture.assert_called_once_with("setup_finished", "crm", properties={"setup_mode": "flow"})
+
 	def test_only_system_managers_run_setup(self):
 		frappe.set_user(make_user(SALES_USER, "Sales User"))
 		for call in (setup.get_setup_status, setup.complete_setup, lambda: setup.set_step("team", "done")):
 			self.assertRaises(frappe.PermissionError, call)
 		self.assertRaises(frappe.PermissionError, setup.save_brand, "Acme")
+
+
+class TestRestartPage(IntegrationTestCase):
+	def setUp(self):
+		frappe.db.delete("Web Page", {"route": status.RESTART_PAGE})
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+
+	def make_page(self, published=1):
+		frappe.get_doc(
+			doctype="Web Page", title="Restart setup", route=status.RESTART_PAGE, published=published
+		).insert(ignore_permissions=True)
+
+	def test_a_system_manager_without_website_manager_sees_the_page(self):
+		self.make_page()
+		admin = make_user("setup.restart-admin@example.com", "System Manager")
+		frappe.get_doc("User", admin).remove_roles("Website Manager")
+		frappe.set_user(admin)
+		self.assertTrue(setup.get_setup_status()["has_restart_page"])
+
+	def test_no_published_page_is_no_row(self):
+		self.assertFalse(status.has_restart_page())
+		self.make_page(published=0)
+		self.assertFalse(status.has_restart_page())
+
+	def test_a_sales_user_gets_none(self):
+		self.make_page()
+		frappe.set_user(make_user(SALES_USER, "Sales User"))
+		self.assertFalse(status.has_restart_page())
 
 
 class TestSetupStatus(IntegrationTestCase):
@@ -330,6 +458,12 @@ class TestSetupStatus(IntegrationTestCase):
 			"unowned_leads": int,
 			"deal_stages": list,
 			"currency": (str, type(None)),
+			"lead_statuses": list,
+			"lead_sources": list,
+			"lost_reasons": list,
+			"sample_data": str,
+			"sample_records": dict,
+			"has_restart_page": bool,
 		}
 		self.assertEqual(set(state), set(expected))
 		for key, kind in expected.items():

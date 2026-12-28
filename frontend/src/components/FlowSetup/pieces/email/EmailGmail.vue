@@ -1,5 +1,6 @@
 <template>
-  <form novalidate @submit.prevent="submit">
+  <!-- the address label's line sits 16px down like the other stages -->
+  <form novalidate :class="!wrongMailbox && 'pt-2.5'" @submit.prevent="submit">
     <div
       v-if="wrongMailbox"
       class="flex min-h-10 items-center text-base text-ink-red-4"
@@ -12,7 +13,7 @@
         ])
       }}
     </div>
-    <ErrorMessage v-if="piece.error" class="mb-2" :message="piece.error" />
+    <PieceStatus v-if="piece.error" state="failed" :text="piece.error" />
     <TextInput
       v-model="address"
       class="w-80"
@@ -28,51 +29,40 @@
         <img :src="emailIcon.GMail" alt="" class="size-4 object-contain" />
       </template>
     </TextInput>
-    <div class="mt-5 flex flex-wrap items-center gap-2">
-      <Button
-        type="submit"
-        variant="solid"
-        :label="__('Continue')"
-        :icon-right="kind === 'company' ? 'lucide-arrow-up-right' : undefined"
-        :loading="piece.connecting === 'GMail'"
-      />
+    <PieceActions
+      class="mt-5"
+      :primary="{
+        label: __('Continue'),
+        type: 'submit',
+        iconRight: kind === 'company' ? 'lucide-arrow-up-right' : undefined,
+        loading: piece.connecting === 'GMail',
+      }"
+      :skip="__('Skip email')"
+      :disabled="Boolean(piece.connecting) || isBusy"
+    >
       <Button
         variant="ghost"
         :label="__('Back')"
         :disabled="Boolean(piece.connecting)"
         @click="email.openConnect()"
       />
-      <Button
-        v-if="isChange"
-        variant="ghost"
-        :label="__('Keep it as it was')"
-        @click="email.keepAsItWas()"
-      />
-      <Button
-        v-else
-        variant="ghost"
-        :label="__('Skip email')"
-        :disabled="Boolean(piece.connecting) || isBusy"
-        @click="email.skip()"
-      />
-      <span
-        v-if="kind === 'personal'"
-        class="ms-auto text-base text-ink-gray-5"
-      >
+      <template v-if="kind === 'personal'" #hint>
         {{ __("Next, you'll paste your app password.") }}
-      </span>
-    </div>
+      </template>
+    </PieceActions>
   </form>
 </template>
 
 <script setup>
+import PieceActions from '../PieceActions.vue'
+import PieceStatus from '../PieceStatus.vue'
 import { emailIcon } from '@/components/Settings/emailConfig'
 import { getGmailKind } from './emailPiece'
-import { Button, ErrorMessage, TextInput } from 'frappe-ui'
+import { Button, TextInput } from 'frappe-ui'
 import { computed, inject, ref } from 'vue'
 
 const email = inject('emailPiece')
-const { piece, isChange, isBusy } = email
+const { piece, isBusy } = email
 
 const address = ref(piece.gmail?.email ?? '')
 const submitted = ref(false)

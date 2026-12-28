@@ -3,7 +3,11 @@
     <div v-if="piece.formNote" :class="ROW" class="text-ink-gray-6">
       {{ piece.formNote }}
     </div>
-    <div class="flex flex-wrap items-center gap-2" role="group">
+    <div
+      class="flex flex-wrap items-center gap-2"
+      :class="!piece.formNote && 'mt-2.5'"
+      role="group"
+    >
       <Button
         v-for="service in INBOX_SERVICES"
         :key="service.name"
@@ -42,16 +46,16 @@
           :disabled="saving"
         />
       </div>
-      <ErrorMessage v-if="error" class="mt-3" :message="error" />
+      <PieceStatus v-if="error" class="mt-1" state="failed" :text="error" />
     </template>
-    <div class="mt-5 flex flex-wrap items-center gap-2">
-      <Button
-        v-if="selected"
-        type="submit"
-        variant="solid"
-        :label="__('Connect')"
-        :loading="saving"
-      />
+    <PieceActions
+      class="mt-5"
+      :primary="
+        selected && { label: __('Connect'), type: 'submit', loading: saving }
+      "
+      :skip="__('Skip email')"
+      :disabled="saving || isBusy"
+    >
       <Button
         v-if="oneClickButtons.length"
         variant="ghost"
@@ -59,27 +63,16 @@
         :disabled="saving"
         @click="email.openConnect()"
       />
-      <Button
-        v-if="isChange"
-        variant="ghost"
-        :label="__('Keep it as it was')"
-        @click="email.keepAsItWas()"
-      />
-      <Button
-        v-else
-        variant="ghost"
-        :label="__('Skip email')"
-        :disabled="saving || isBusy"
-        @click="email.skip()"
-      />
-      <span v-if="!selected" class="ms-auto text-base text-ink-gray-5">
+      <template v-if="!selected" #hint>
         {{ __('Pick your mail provider') }}
-      </span>
-    </div>
+      </template>
+    </PieceActions>
   </form>
 </template>
 
 <script setup>
+import PieceActions from '../PieceActions.vue'
+import PieceStatus from '../PieceStatus.vue'
 import {
   customProviderFields,
   popularProviderFields,
@@ -87,7 +80,7 @@ import {
   validateInputs,
 } from '@/components/Settings/emailConfig'
 import { errorText } from '@framework/ui/components/EmailAccounts/services'
-import { Button, ErrorMessage, FormControl, call } from 'frappe-ui'
+import { Button, FormControl, call } from 'frappe-ui'
 import { computed, inject, reactive, ref } from 'vue'
 
 const ROW = 'flex min-h-10 items-center gap-3 text-base'
@@ -98,7 +91,7 @@ const INBOX_SERVICES = services.filter(
 )
 
 const email = inject('emailPiece')
-const { piece, oneClickButtons, isChange, isBusy } = email
+const { piece, oneClickButtons, isBusy } = email
 
 const selected = ref(
   INBOX_SERVICES.find((service) => service.name === piece.formService) ?? null,
